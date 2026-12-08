@@ -2112,6 +2112,64 @@ static void acer_led_exit(void)
 }
 
 /*
+ * Single-zone keyboard backlight via EC register 0x31 (0..4) for models such
+ * as Nitro AN515-43 that lack the 4-zone RGB WMI controller.
+ */
+#define ACER_EC_KBD_BL_REG 0x31
+#define ACER_EC_KBD_BL_MAX 4
+
+static bool kbd_backlight_registered;
+
+static enum led_brightness acer_kbd_backlight_get(struct led_classdev *led_cdev)
+{
+    u8 val = 0;
+
+    if (ec_read(ACER_EC_KBD_BL_REG, &val))
+        return 0;
+    return val > ACER_EC_KBD_BL_MAX ? ACER_EC_KBD_BL_MAX : val;
+}
+
+static int acer_kbd_backlight_set(struct led_classdev *led_cdev,
+                                  enum led_brightness value)
+{
+    u8 level = value > ACER_EC_KBD_BL_MAX ? ACER_EC_KBD_BL_MAX : (u8)value;
+
+    return ec_write(ACER_EC_KBD_BL_REG, level);
+}
+
+static struct led_classdev acer_kbd_backlight_led = {
+    .name = "acer-wmi::kbd_backlight",
+    .max_brightness = ACER_EC_KBD_BL_MAX,
+    .flags = LED_CORE_SUSPENDRESUME,
+    .brightness_get = acer_kbd_backlight_get,
+    .brightness_set_blocking = acer_kbd_backlight_set,
+};
+
+static void acer_kbd_backlight_init(struct device *dev)
+{
+    int err;
+
+    if (!dmi_match(DMI_SYS_VENDOR, "Acer") ||
+        !dmi_match(DMI_PRODUCT_NAME, "Nitro AN515-43"))
+        return;
+
+    err = led_classdev_register(dev, &acer_kbd_backlight_led);
+    if (err) {
+        pr_warn("Failed to register keyboard backlight LED: %d\n", err);
+        return;
+    }
+    kbd_backlight_registered = true;
+}
+
+static void acer_kbd_backlight_exit(void)
+{
+    if (!kbd_backlight_registered)
+        return;
+    led_classdev_unregister(&acer_kbd_backlight_led);
+    kbd_backlight_registered = false;
+}
+
+/*
  * Backlight device
  */
 static struct backlight_device *acer_backlight_device;
@@ -4776,6 +4834,8 @@ static int acer_platform_probe(struct platform_device *device)
             pr_warn("Failed to create back_logo sysfs group: %d\n", err);
     }
 
+    acer_kbd_backlight_init(&device->dev);
+
     return 0;
 
 error_hwmon:
@@ -4799,6 +4859,8 @@ error_mailled:
 
 static void acer_platform_remove(struct platform_device *device)
 {
+    acer_kbd_backlight_exit();
+
     if (has_cap(ACER_CAP_MAILLED))
         acer_led_exit();
     if (has_cap(ACER_CAP_BRIGHTNESS))
